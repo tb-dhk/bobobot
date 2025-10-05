@@ -311,7 +311,7 @@ class LockInView(View):
         self.clicks = [i for i in self.clicks + [interaction.user.id] if i in members]
         if len(self.clicks) == len(members):
             misc.update_data(["games", game_id, "status", "stage"], "communication")
-            await self.interaction.edit_original_response(content="moving on to communication stage!", view=None)
+            await interaction.message.edit(content="moving on to communication stage!", view=None)
         else:
             message = [
                 "".join(f"<@{i}>" for i in members),
@@ -321,7 +321,7 @@ class LockInView(View):
                 "",
                 "here are your current words:"
             ]
-            await self.interaction.edit_original_response(content="\n".join(message))
+            await interaction.message.edit(content="\n".join(message))
         await interaction.response.send_message(f"received.", ephemeral=True)
 
 @client.tree.command(name="lockin", description="lock in all of your words and move on to the communication stage.")
@@ -570,6 +570,128 @@ async def guesspoll(interaction: discord.Interaction, win: str = "supermajority"
             await interaction.response.send_message(f"this command can only be used in the communication stage.")
     else:
         await interaction.response.send_message("sorry, this command cannot be used here.")
+
+def leaderboard(server=None):
+    games = misc.fetch_data(["games"])
+    user_profiles = misc.fetch_data(["profiles"])
+    scores = {}
+    for user in user_profiles:
+        scores[user] = 0
+        for game in user_profiles[user]:
+            if not server or games[game]["guild"] == server:
+                scores[user] += user_profiles[user][game]
+    
+    scores = dict(sorted(scores.items(), key=lambda x: x[1], reverse=True))
+
+    ranks = {}
+    last = None
+    count = 0
+    potadd = 0
+    for user in scores:
+        tie = last and scores[last] == scores[user]
+        if tie:
+            potadd += 1
+            ranks[int(last)]["tied"] = True
+        else:
+            count += potadd + 1
+        ranks[int(user)] = {"rank": count, "tied": tie}
+        last = user
+
+    return ranks
+
+@client.tree.command(name="profile", description="get profile of a user.")
+@app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+async def profile(interaction: discord.Interaction, user: discord.User = None):
+    if not user:
+        user = interaction.user
+    user_profile = misc.fetch_data(["profiles", str(user.id)])
+    games = misc.fetch_data(["games"])
+    score = {"total": 0, "server": 0}
+    for game in user_profile:
+        score["total"] += user_profile[game]
+        if games[game]["guild"] == interaction.guild_id:
+            score["server"] += user_profile[game]
+
+    embed = discord.Embed(title=f"{user.global_name} ({user.name})'s profile")
+
+    global_ranking = leaderboard()[user.id]
+    embed.add_field(name="global ranking", value=str(global_ranking["rank"]) + (" (tied)" if global_ranking["tied"] else ""))
+
+    server_ranking = leaderboard(server=interaction.guild_id)[user.id]
+    embed.add_field(name="server ranking", value=str(server_ranking["rank"]) + (" (tied)" if server_ranking["tied"] else ""))
+
+    for i in score:
+        embed.add_field(name=f"{i} score", value=score[i])
+    embed.set_thumbnail(url=user.avatar.url)  # user's profile picture
+
+    await interaction.response.send_message(embed=embed)
+
+def ordinal(num):
+    if (num % 100 >= 11 and num % 100 < 13) or num % 10 > 3 or not num % 10:
+        return str(num) + "th"
+    else:
+        return str(num) + ["st", "nd", "rd"][num % 10 - 1]
+
+async def leaderboard_embed(server=None, page=1):
+    ls = leaderboard(server)
+    if server:
+        guild = client.get_guild(server)
+        title = f"leaderboard for {guild.name}"
+    else:
+        title = f"global leaderboard"
+
+    entries = list(ls.items())[page*10-10:page*10]
+    body = ""
+    for entry in entries:
+        user = await client.fetch_user(entry[0])
+        body += f"**" + ordinal(entry[1]["rank"]) + (" (tied)" if entry[1]["tied"] else "") + f"** - {user.name}\n"
+    
+    embed = discord.Embed(title=title, description=body)
+    if server and guild.icon:
+        embed.set_thumbnail(url=guild.icon.url)
+    return embed
+
+class LeaderboardView(View):
+    def __init__(self, interaction, server):
+        super().__init__()
+        self.interaction = interaction
+        self.server = server
+        self.page = 1
+
+    @discord.ui.button(label="⏪", style=discord.ButtonStyle.primary)
+    async def start(self, interaction: discord.Interaction, button: Button):
+        self.page = 1
+        embed = await leaderboard_embed(self.server, self.page)
+        await interaction.response.defer()
+        await self.interaction.edit_original_response(embed=embed)
+
+    @discord.ui.button(label="◀️", style=discord.ButtonStyle.primary)
+    async def front(self, interaction: discord.Interaction, button: Button):
+        self.page = max(self.page - 1, 1)
+        embed = await leaderboard_embed(self.server, self.page)
+        await interaction.response.defer()
+        await self.interaction.edit_original_response(embed=embed)
+
+    @discord.ui.button(label="▶️", style=discord.ButtonStyle.primary)
+    async def back(self, interaction: discord.Interaction, button: Button):
+        self.page = min(self.page + 1, math.ceil(len(leaderboard(self.server)) / 10))
+        embed = await leaderboard_embed(self.server, self.page)
+        await interaction.response.defer()
+        await self.interaction.edit_original_response(embed=embed)
+
+    @discord.ui.button(label="⏩", style=discord.ButtonStyle.primary)
+    async def end(self, interaction: discord.Interaction, button: Button):
+        self.page = max(math.ceil(len(leaderboard(self.server)) / 10), 1)
+        embed = await leaderboard_embed(self.server, self.page)
+        await interaction.response.defer()
+        await self.interaction.edit_original_response(embed=embed)
+
+@client.tree.command(name="leaderboard", description="shows a leaderboard.")
+@app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+async def best(interaction: discord.Interaction, server: bool = False):
+    server = interaction.guild_id if server else None
+    embed = await leaderboard_embed(server=server)
+    await interaction.response.send_message(embed=embed, view=LeaderboardView(interaction, server))
 
 @client.event
 async def on_message(message: discord.Message):

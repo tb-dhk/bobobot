@@ -56,7 +56,7 @@ def fetch_data(keys, filename="data.json"):
     d = data
     for key in keys:
         if key not in d:
-            return None   # or raise KeyError if you want stricter behavior
+            raise KeyError(keys)   # or raise KeyError if you want stricter behavior
         d = d[key]
 
     return d
