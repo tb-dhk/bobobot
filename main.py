@@ -1,6 +1,7 @@
 import discord
 from discord import app_commands, Embed, Poll
 from discord.ui import View, Button 
+import functools
 import os
 from dotenv import load_dotenv
 import misc
@@ -24,17 +25,20 @@ class MyClient(discord.Client):
         print(f"synced {len(synced)} commands to {TEST_GUILD_ID}: {[c.name for c in synced]}")
 
     async def on_ready(self):
-        print(f'Logged in as {self.user}!')
+        print(f'logged in as {self.user}!')
 
 intents = discord.Intents.default()
 intents.message_content = True
 client = MyClient(intents=intents)
 
-@client.tree.command(name="ping", description="basic test command")
-@app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
-async def ping(interaction: discord.Interaction):
-    print(f"received command 'ping' from {interaction.guild}, {interaction.channel}")
-    await interaction.response.send_message("pong!", ephemeral=True)
+def decorator(func):
+    @functools.wraps(func)
+    async def wrapper(*args, **kwargs):
+        interaction = args[0]
+        print(f"received command '{func.__name__}' from {interaction.guild}, {interaction.channel}")
+        result = await func(*args, **kwargs)
+        return result
+    return wrapper
 
 class JoinView(View):
     def __init__(self, channel):
@@ -66,8 +70,9 @@ def rule_embed(game_id):
 
 @client.tree.command(name="play", description="make a new game!")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
+@decorator
 async def play(interaction: discord.Interaction):
-    print(f"received command 'play' from {interaction.guild}, {interaction.channel}")
     guild = interaction.guild
     if not guild:
         await interaction.response.send_message("sorry, this command can only be used in a server.")
@@ -123,8 +128,34 @@ async def play(interaction: discord.Interaction):
 
         await interaction.response.send_message(f"game-{game_id} has been created.", view=JoinView(channel))
 
+@client.tree.command(name="close", description="close the game.")
+@app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
+async def close(interaction: discord.Interaction):
+    guild = interaction.guild
+    if not guild:
+        await interaction.response.send_message("sorry, this command can only be used in a server.")
+    else:
+        pattern = re.compile(r"^game-[a-z0-9]{10}$")
+        if pattern.match(interaction.channel.name):
+            game_id = interaction.channel.name[5:]
+
+            status = misc.fetch_data(["games", game_id, "status"])
+            if status["stage"] == "end" or (status["stage"] == "communication" and not status["communication"]["communicator"]):
+                members = misc.fetch_data(["games", game_id, "members"])
+                misc.update_data(["games", game_id, "status", "stage"], "end")
+                for member in members:
+                    user = await client.fetch_user(member)
+                    await interaction.channel.set_permissions(user, view_channel=True, send_messages=False)
+                await interaction.response.send_message(f"game-{game_id} has been closed.")
+            else:
+                await interaction.response.send_message(f"your game is not done yet!")
+        else:
+            await interaction.response.send_message("sorry, this command cannot be used here.")
+
 @client.tree.command(name="rules", description="rules of the game")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def rules(interaction: discord.Interaction):
     pattern = re.compile(r"^game-[a-z0-9]{10}$")
     if pattern.match(interaction.channel.name):
@@ -135,6 +166,7 @@ async def rules(interaction: discord.Interaction):
 
 @client.tree.command(name="syllable", description="add a new syllable")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def syllable(interaction: discord.Interaction, num: int = 1):
     pattern = re.compile(r"^game-[a-z0-9]{10}$")
     if pattern.match(interaction.channel.name):
@@ -199,6 +231,7 @@ def status_embed(game_id):
 
 @client.tree.command(name="status", description="show all emojis and their assigned words")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def status(interaction: discord.Interaction):
     pattern = re.compile(r"^game-[a-z0-9]{10}$")
     if pattern.match(interaction.channel.name):
@@ -221,6 +254,7 @@ async def update_word(game_id, emoji, words, interaction=None, msg=None, content
 
 @client.tree.command(name="set", description="assign words to an emoji")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def set_(interaction: discord.Interaction, emoji: str, words: str = ""):
     pattern = re.compile(r"^game-[a-z0-9]{10}$")
     if pattern.match(interaction.channel.name):
@@ -237,6 +271,7 @@ async def set_(interaction: discord.Interaction, emoji: str, words: str = ""):
 
 @client.tree.command(name="setpoll", description="assign words to an emoji through a poll")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 @app_commands.choices(
     win=[
         app_commands.Choice(name="supermajority", value="supermajority"),
@@ -326,6 +361,7 @@ class LockInView(View):
 
 @client.tree.command(name="lockin", description="lock in all of your words and move on to the communication stage.")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def lockin(interaction: discord.Interaction):
     pattern = re.compile(r"^game-[a-z0-9]{10}$")
     if pattern.match(interaction.channel.name):
@@ -355,6 +391,7 @@ async def lockin(interaction: discord.Interaction):
 
 @client.tree.command(name="newround", description="start a new communication round!")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def newround(interaction: discord.Interaction):
     pattern = re.compile(r"^game-[a-z0-9]{10}$")
     if pattern.match(interaction.channel.name):
@@ -389,6 +426,7 @@ async def newround(interaction: discord.Interaction):
 
 @client.tree.command(name="choose", description="choose your emoji and phrase.")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def choose(interaction: discord.Interaction, emoji: str, phrase: str):
     pattern = re.compile(r"^game-[a-z0-9]{10}$")
     if pattern.match(interaction.channel.name):
@@ -449,6 +487,7 @@ async def end_game(channel):
 
 @client.tree.command(name="skip", description="skip the current communicator.")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def newround(interaction: discord.Interaction):
     pattern = re.compile(r"^game-[a-z0-9]{10}$")
     if pattern.match(interaction.channel.name):
@@ -486,6 +525,7 @@ async def newround(interaction: discord.Interaction):
 
 @client.tree.command(name="guesspoll", description="run a poll to decide on the final guess. if a winner is chosen, ends the round.")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def guesspoll(interaction: discord.Interaction, win: str = "supermajority", duration: int = 30):
     pattern = re.compile(r"^game-[a-z0-9]{10}$")
     if pattern.match(interaction.channel.name):
@@ -601,6 +641,7 @@ def leaderboard(server=None):
 
 @client.tree.command(name="profile", description="get profile of a user.")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def profile(interaction: discord.Interaction, user: discord.User = None):
     if not user:
         user = interaction.user
@@ -688,6 +729,7 @@ class LeaderboardView(View):
 
 @client.tree.command(name="leaderboard", description="shows a leaderboard.")
 @app_commands.guilds(discord.Object(id=TEST_GUILD_ID))
+@decorator
 async def best(interaction: discord.Interaction, server: bool = False):
     server = interaction.guild_id if server else None
     embed = await leaderboard_embed(server=server)
@@ -700,13 +742,13 @@ async def on_message(message: discord.Message):
     pattern = re.compile(r"^game-[a-z0-9]{10}$")
     alphanumeric_name = pattern.match(message.channel.name)
     category = message.channel.category.name.lower() == "bobobot"
-    if alphanumeric_name:
-        game_id = message.channel.name[5:]
     if alphanumeric_name and category:
-        print(f"message '{message.content}' sent in {message.channel} in {message.channel.guild}.")
-        if not misc.validate_message(message.content, game_id):
-            print("invalid message!")
-            await message.delete()
-    print(f"{message.author}: {message.content}")
+        game_id = message.channel.name[5:]
+        stage = misc.fetch_data(["games", game_id, "status", "stage"])
+        if stage != "end":
+            if not misc.validate_message(message.content, game_id):
+                print("invalid message!")
+                await message.delete()
+                print(f"{message.author}: {message.content}")
 
 client.run(os.getenv("TOKEN"))
